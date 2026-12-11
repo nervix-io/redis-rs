@@ -736,8 +736,11 @@ pub use crate::errors::{
 #[cfg(feature = "aio")]
 #[cfg_attr(docsrs, doc(cfg(feature = "aio")))]
 pub use crate::{
-    cmd::AsyncIter, commands::AsyncCommands, commands::AsyncTypedCommands,
-    parser::parse_redis_value_async, types::RedisFuture,
+    cmd::AsyncIter,
+    commands::AsyncCommands,
+    commands::AsyncTypedCommands,
+    parser::{BoundedReply, BoundedReplyReader, parse_redis_value_async},
+    types::RedisFuture,
 };
 
 mod macros;

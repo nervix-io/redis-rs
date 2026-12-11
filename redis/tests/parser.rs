@@ -188,3 +188,78 @@ quickcheck! {
         );
     }
 }
+
+/// Reads one reply, dropping the read and starting a new one each time it waits for the stream.
+fn read_with_restarts<R>(
+    reader: &mut redis::BoundedReplyReader,
+    stream: &mut R,
+) -> redis::RedisResult<redis::BoundedReply>
+where
+    R: AsyncRead + Unpin,
+{
+    use std::future::Future;
+
+    let waker = futures::task::noop_waker();
+    let mut context = task::Context::from_waker(&waker);
+    loop {
+        let mut read = Box::pin(reader.read_reply(stream));
+        if let Poll::Ready(reply) = read.as_mut().poll(&mut context) {
+            return reply;
+        }
+    }
+}
+
+fn bounded_reader(max: usize) -> redis::BoundedReplyReader {
+    redis::BoundedReplyReader::new(std::num::NonZeroUsize::new(max).unwrap())
+}
+
+quickcheck! {
+    fn partial_io_bounded_reply_reader(input: ArbitraryValue, seq: PartialWithErrors<GenWouldBlock>) -> () {
+        let mut encoded_input = Vec::new();
+        encode_value(&input.0, &mut encoded_input).unwrap();
+
+        let mut reader = &encoded_input[..];
+        let mut partial_reader = PartialAsyncRead { inner: &mut reader, ops: Box::new(seq.into_iter()) };
+        let mut bounded = bounded_reader(encoded_input.len());
+
+        let result = current_thread_runtime().block_on(bounded.read_reply(&mut partial_reader));
+        assert_eq!(result.unwrap(), redis::BoundedReply::Value(input.0));
+    }
+
+    fn bounded_reply_reader_resumes_a_dropped_read(input: ArbitraryValue, seq: PartialWithErrors<GenWouldBlock>) -> () {
+        let mut encoded_input = Vec::new();
+        encode_value(&input.0, &mut encoded_input).unwrap();
+
+        let mut reader = &encoded_input[..];
+        let mut partial_reader = PartialAsyncRead { inner: &mut reader, ops: Box::new(seq.into_iter()) };
+        let mut bounded = bounded_reader(encoded_input.len());
+
+        let result = read_with_restarts(&mut bounded, &mut partial_reader);
+        assert_eq!(result.unwrap(), redis::BoundedReply::Value(input.0));
+    }
+
+    fn bounded_reply_reader_reads_past_an_oversized_reply(input: ArbitraryValue, seq: PartialWithErrors<GenWouldBlock>) -> () {
+        let mut encoded_input = Vec::new();
+        encode_value(&input.0, &mut encoded_input).unwrap();
+        let size = encoded_input.len();
+        encoded_input.extend_from_slice(b"+OK\r\n");
+
+        let mut reader = &encoded_input[..];
+        let mut partial_reader = PartialAsyncRead { inner: &mut reader, ops: Box::new(seq.into_iter()) };
+        // Below the reply's size, but long enough for the reply after it.
+        let max = (size - 1).max(5);
+        let mut bounded = bounded_reader(max);
+
+        let first = read_with_restarts(&mut bounded, &mut partial_reader).unwrap();
+        if size > max {
+            assert!(
+                matches!(first, redis::BoundedReply::Oversized { size: read, .. } if read == size as u64),
+                "{first:?}"
+            );
+        } else {
+            assert_eq!(first, redis::BoundedReply::Value(input.0));
+        }
+        let second = read_with_restarts(&mut bounded, &mut partial_reader).unwrap();
+        assert_eq!(second, redis::BoundedReply::Value(Value::Okay));
+    }
+}
