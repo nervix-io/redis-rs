@@ -24,6 +24,11 @@ use combine::{
 
 const MAX_RECURSE_DEPTH: usize = 100;
 
+#[cfg(feature = "aio")]
+mod bounded;
+#[cfg(feature = "aio")]
+pub use self::bounded::{BoundedReply, BoundedReplyReader};
+
 fn err_parser(line: &str) -> ServerError {
     let mut pieces = line.splitn(2, ' ');
     let kind = match pieces.next().unwrap() {
